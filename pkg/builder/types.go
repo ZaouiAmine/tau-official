@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -49,6 +50,29 @@ func buildLimits() core.ResourceLimits {
 		CPUPeriod:  period,
 		CPUQuota:   int64(max(runtime.NumCPU()/2, 1)) * period,
 	}
+}
+
+// memoryLimit is the memory limit tau set on this builder's builds, 0 if none.
+func (b *builder) memoryLimit() int64 {
+	if b.restrictEgress() {
+		return buildLimits().Memory
+	}
+	return 0
+}
+
+// OutOfMemoryError is a build killed for using more memory than it may. Its
+// message is what the build's owner reads.
+type OutOfMemoryError struct {
+	Limit int64 // bytes, 0 when the build was only limited by its machine
+}
+
+func (e OutOfMemoryError) Error() string {
+	limit := "the memory of the machine building it"
+	if e.Limit > 0 {
+		limit = fmt.Sprintf("its limit of %.1f GiB", float64(e.Limit)/(1<<30))
+	}
+	return "the build ran out of memory and was killed: it needed more than " + limit +
+		". It was not retried, as it would fail the same way. Make the build use less memory at once (fewer parallel steps, a smaller heap such as NODE_OPTIONS=--max-old-space-size) or build on a node with more memory"
 }
 
 // How long a node builds with an image it pulled before asking the registry

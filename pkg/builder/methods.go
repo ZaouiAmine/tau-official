@@ -3,6 +3,7 @@ package builder
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -134,6 +135,9 @@ func (b *builder) run(output *output, image *ci.DockerImage, environment specs.E
 			}
 		}
 		if runErr != nil {
+			if errors.Is(runErr, ci.ErrorOutOfMemory) {
+				runErr = fmt.Errorf("%w: %w", OutOfMemoryError{b.memoryLimit()}, runErr)
+			}
 			json.NewEncoder(b.output).Encode(struct {
 				Step      string `json:"step"`
 				Timestamp int64  `json:"timestamp"`
