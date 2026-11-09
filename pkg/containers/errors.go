@@ -25,6 +25,7 @@ var (
 	ErrorContainerWait        = errors.New("container wait failed")
 	ErrorContainerInspect     = errors.New("inspecting container failed")
 	ErrorExitCode             = errors.New("exit-code")
+	ErrorOutOfMemory          = errors.New("out of memory")
 	ErrorContainerLogs        = errors.New("getting container logs failed")
 	ErrBackendNotAvailable    = errors.New("backend not available on this platform")
 )
@@ -70,7 +71,12 @@ func errorContainerInspect(id core.ContainerID, image string, err error) error {
 }
 
 func errorContainerExitCode(id core.ContainerID, image string, code int) error {
-	return fmt.Errorf("container Id:`%s` image:`%s` failed with %w:%d", id, image, ErrorExitCode, code)
+	err := fmt.Errorf("container Id:`%s` image:`%s` failed with %w:%d", id, image, ErrorExitCode, code)
+	// shortcut: 137 is any SIGKILL and the backends do not report the OOM killer; read it from them if other kills show up here
+	if code == 137 {
+		return fmt.Errorf("%w (%w)", err, ErrorOutOfMemory)
+	}
+	return err
 }
 
 func errorContainerLogs(id core.ContainerID, image string, err error) error {
