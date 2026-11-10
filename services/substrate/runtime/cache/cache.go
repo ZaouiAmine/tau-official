@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"time"
 
 	iface "github.com/taubyte/tau/core/services/substrate/components"
 	spec "github.com/taubyte/tau/pkg/specs/common"
@@ -90,7 +91,7 @@ func (c *Cache) Get(matcher iface.MatchDefinition, ops iface.GetOptions) ([]ifac
 
 	for _, serviceable := range servList {
 		if serviceable.Match(matcher) == matchIndex {
-			if ops.Validation {
+			if ops.Validation && c.validationDue(serviceable) {
 				if err := c.validate(serviceable, branch); err != nil {
 					// remove serviceable from cache & continue
 					c.Remove(serviceable)
@@ -108,11 +109,25 @@ func (c *Cache) Get(matcher iface.MatchDefinition, ops iface.GetOptions) ([]ifac
 	return serviceables, nil
 }
 
+// validationDue says serviceable has not been validated in the last
+// revalidateEvery, and starts a new period. Validation resolves the project's
+// commit, the asset and every loaded module, which per request cost 13% of a
+// node's CPU under load; a deploy needs a build first, so a second is not felt.
+func (c *Cache) validationDue(serviceable iface.Serviceable) bool {
+	now := time.Now()
+	if at, ok := c.validated.Load(serviceable.Id()); ok && now.Sub(at.(time.Time)) < revalidateEvery {
+		return false
+	}
+	c.validated.Store(serviceable.Id(), now)
+	return true
+}
+
 // Remove removes a single serviceable from the cache.
 func (c *Cache) Remove(serviceable iface.Serviceable) {
 	c.locker.Lock()
 	delete(c.cacheMap[serviceable.Matcher().CachePrefix()], serviceable.Id())
 	c.locker.Unlock()
+	c.validated.Delete(serviceable.Id())
 	serviceable.Close()
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,9 +71,10 @@ func (m *mockServiceComponent) Close() error    { return nil }
 func (m *mockServiceComponent) Http() http.Service { return nil }
 
 type mockTnsClient struct {
-	commit string
-	cid    string
-	err    error
+	commitCalls atomic.Int64
+	commit      string
+	cid         string
+	err         error
 }
 
 func (m *mockTnsClient) Simple() tns.SimpleIface {
@@ -107,6 +109,7 @@ type mockTnsSimpleClient struct {
 }
 
 func (m *mockTnsSimpleClient) Commit(projectId string, branches ...string) (string, string, error) {
+	m.client.commitCalls.Add(1)
 	return m.client.commit, "", m.client.err
 }
 
@@ -2196,3 +2199,39 @@ func TestCacheWithMultipleMatchIndices(t *testing.T) {
 }
 
 func (m *mockServiceComponent) Caps(string) config.Caps { return config.Caps{} }
+
+// Validation is per serviceable per second, not per request.
+func TestValidationIsThrottledAndStillNoticesAChange(t *testing.T) {
+	defer func(d time.Duration) { revalidateEvery = d }(revalidateEvery)
+	revalidateEvery = 50 * time.Millisecond
+
+	cache := New()
+	serviceable := createMockServiceable("test-id", "test-prefix", matcherSpec.HighMatch)
+	tnsClient := serviceable.service.(*mockServiceComponent).tnsClient.(*mockTnsClient)
+	if _, err := cache.Add(serviceable); err != nil {
+		t.Fatal(err)
+	}
+	matcher := &mockMatchDefinition{cachePrefix: "test-prefix", stringVal: "test-matcher"}
+	options := components.GetOptions{Validation: true, Branches: []string{"main"}}
+
+	for range 20 {
+		if _, err := cache.Get(matcher, options); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := tnsClient.commitCalls.Load(); got != 1 {
+		t.Fatalf("validated %d times, want 1", got)
+	}
+
+	tnsClient.commit = "a-new-commit"
+	if _, err := cache.Get(matcher, options); err != nil {
+		t.Fatalf("within the period the cached pick still serves: %v", err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if _, err := cache.Get(matcher, options); err == nil {
+		t.Fatal("a new commit must be noticed after the period")
+	}
+	if !serviceable.IsClosed() {
+		t.Fatal("outdated serviceable must be closed")
+	}
+}
